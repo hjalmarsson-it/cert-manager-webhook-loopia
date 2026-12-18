@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
           cache: true
@@ -59,7 +59,7 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194
           govulncheck -version
           govulncheck ./...
-      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.3
       - name: Lint and render chart
@@ -77,6 +77,9 @@ jobs:
         run: |
           docker build --platform linux/amd64 --tag loopia-webhook:ci .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' loopia-webhook:ci)" = linux/amd64
+          cid=$(docker create loopia-webhook:ci)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker export "$cid" | tar -tf - | python3 -c 'import sys; files = {p.strip().lstrip("./") for p in sys.stdin if not p.rstrip().endswith("/")}; expected = {"etc/ssl/certs/ca-certificates.crt", "usr/local/bin/webhook"}; allowed = {"etc/hostname", "etc/hosts", "etc/resolv.conf", ".dockerenv", "dockerenv"}; assert expected <= files and files <= expected | allowed, files'
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -e GROUP_NAME=acme.example.com -e LOOPIA_ALLOWED_ZONE=example.com loopia-webhook:ci --help
       - name: Scan image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

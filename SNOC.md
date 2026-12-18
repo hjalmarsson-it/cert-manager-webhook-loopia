@@ -29,8 +29,10 @@ bootstrap. Full external DNS and ACME verification is a separate step.
 ## Build and release
 
 Go 1.27.5 is used by both CI and the linux/amd64 Docker build. The base
-images are pinned to their amd64 manifest digests (Docker Official Images).
-Refresh the pins only through a reviewed change and repeat the scans.
+builder image is pinned to its amd64 manifest digest (Docker Official Images).
+The runtime is scratch (no distribution or package manager), containing only the
+static Go executable and the builder's CA certificate bundle. Refresh the
+builder pin only through a reviewed change and repeat the scans.
 
 - Open a PR; the test workflow performs offline tests, race detection,
   vet, govulncheck, chart lint/render, container build and Trivy scan.
@@ -50,7 +52,6 @@ Refresh the pins only through a reviewed change and repeat the scans.
 
 Base image evidence:
 - https://hub.docker.com/layers/library/golang/1.27.5-alpine3.24/images/sha256-36cfc34f83827376c65008785f9be4be7928cfc9ac6c211f891b5380c15e4f5c
-- https://hub.docker.com/layers/library/alpine/3.24/images/sha256-c26612752c78b18faacd63c7d50f4592c2e7b0f25e0e20e82bd74e465c57ab0d
 
 Loopia documents the return values of the three allowed API methods:
 https://support.loopia.com/wiki/getzonerecords/
@@ -82,3 +83,20 @@ go.mod and go.sum are committed without manual checksum editing. The
 temporary resolver workflow is removed. Cert-manager and Kubernetes module
 versions remain unchanged. The normal CI and image vulnerability gates
 must pass on the new revision; no advisories are waived.
+
+### Minimal runtime and CI action maintenance (2026-12-18)
+CI run 50366806672 passed source analysis (zero called vulnerable symbols),
+Helm lint/render, container build and the restricted help-command smoke
+test. Trivy reported zero HIGH/CRITICAL findings in the Go binary and
+13 HIGH findings in Alpine OS packages, covering five distinct CVEs
+(CVE-2026-124747, CVE-2026-140044, CVE-2026-38754, CVE-2026-107494,
+CVE-2026-124709). Since the CGO-disabled executable has no need for those
+packages, replace the Alpine runtime stage with scratch. Keep the CA bundle,
+numeric non-root user and immutable builder pin. The image remains subject
+to the same mandatory Trivy HIGH/CRITICAL gate; no exclusions are introduced.
+CI additionally checks the exported runtime file inventory. Kubernetes
+APIService readiness and actual TLS operation remain separate deployment
+verification gates; --help is not a full runtime test.
+
+Upgrade checkout to v7.0.1, setup-go to v7.1.0 and setup-helm to v5.1.0
+using exact upstream commit pins; their action metadata declares Node.js 24.
