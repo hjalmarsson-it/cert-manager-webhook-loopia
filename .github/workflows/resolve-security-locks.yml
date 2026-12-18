@@ -1,0 +1,40 @@
+name: resolve-security-locks
+on:
+  push:
+    branches: [feature/c334-safe-loopia-webhook]
+    paths: ['.github/workflows/resolve-security-locks.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Resolve only the security fixes and their required dependencies
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go get golang.org/x/net@v0.64.0 \
+            go.opentelemetry.io/otel@v1.47.0 \
+            go.opentelemetry.io/otel/sdk@v1.47.0 \
+            go.opentelemetry.io/otel/trace@v1.47.0 \
+            go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.47.0 \
+            go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0
+          go mod tidy
+          go mod verify
+          echo BEGIN_GENERATED_GO_MOD
+          cat go.mod
+          echo END_GENERATED_GO_MOD
+          echo BEGIN_GENERATED_GO_SUM
+          cat go.sum
+          echo END_GENERATED_GO_SUM
