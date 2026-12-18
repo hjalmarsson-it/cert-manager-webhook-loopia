@@ -66,3 +66,19 @@ upstream golang/vuln commit 039e9e7ff8de846d324f0c5d818718b35cb10194
 (2026-12-10), which uses x/tools v0.54.0. This pin applies to the scanner
 only; it does not change application dependencies. Source-mode scanning
 remains mandatory. Confirm compatibility in the next CI run.
+
+### Dependency security remediation (2026-12-18)
+Source scan run 50351647757 identified nine symbol-level advisories:
+GO-2026-7051, GO-2026-6975, GO-2026-6974, GO-2026-6617,
+GO-2026-6612, GO-2026-6611, GO-2026-6610, GO-2026-6603 and
+GO-2026-6505. Two package-level and three module-level findings were also
+reported without identified calls to vulnerable symbols.
+
+The targeted update requests x/net v0.64.0 and affected OpenTelemetry
+modules v1.47.0. Go selected the associated transitive versions via
+explicit go get, go mod tidy and go mod verify in read-only resolver
+workflow run 50359445761. That run completed successfully; its generated
+go.mod and go.sum are committed without manual checksum editing. The
+temporary resolver workflow is removed. Cert-manager and Kubernetes module
+versions remain unchanged. The normal CI and image vulnerability gates
+must pass on the new revision; no advisories are waived.
