@@ -1,4 +1,4 @@
-module github.com/tekn0ir/cert-manager-webhook-loopia
+module github.com/hjalmarsson-it/cert-manager-webhook-loopia
 
 go 1.26.0
 

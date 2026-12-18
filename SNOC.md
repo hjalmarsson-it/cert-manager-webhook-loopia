@@ -59,3 +59,10 @@ https://support.loopia.com/wiki/removezonerecord/
 An empty list is treated as an absent record; an API error is never
 treated as absence. Actual behavior for a previously nonexistent subdomain
 must be verified during the separately approved live DNS test.
+
+CI note: govulncheck v1.1.4 panicked in x/tools v0.29.0 on Go 1.27.5
+during run 50350123564 (unexpected expr: *ast.KeyValueExpr). Use the
+upstream golang/vuln commit 039e9e7ff8de846d324f0c5d818718b35cb10194
+(2026-12-10), which uses x/tools v0.54.0. This pin applies to the scanner
+only; it does not change application dependencies. Source-mode scanning
+remains mandatory. Confirm compatibility in the next CI run.
