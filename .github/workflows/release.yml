@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +46,11 @@ jobs:
           exit-code: '1'
           timeout: 10m
           cache: false
+      - name: Generate SBOM from the scanned release image
+        run: |
+          set -euo pipefail
+          trivy image --format cyclonedx --output sbom.cdx.json loopia-webhook:release
+          python3 -c 'import json; d=json.load(open("sbom.cdx.json")); assert d["bomFormat"] == "CycloneDX" and d.get("components"), "Missing CycloneDX components"'
       - name: Publish only the explicit version
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -69,3 +74,14 @@ jobs:
           immutable=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -F "$image@sha256:" | head -n 1)
           [[ "$immutable" =~ @sha256:[a-f0-9]{64}$ ]]
           printf 'Image: %s\n' "$immutable" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$immutable" > image-digest.txt
+      - name: Publish SBOM and image digest as release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha256sum sbom.cdx.json image-digest.txt > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" sbom.cdx.json image-digest.txt SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "Container image: $(cat image-digest.txt)"
+

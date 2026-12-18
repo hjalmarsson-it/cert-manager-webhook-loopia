@@ -107,3 +107,26 @@ dev/console. Validate the actual saved image layers instead, requiring
 exactly the executable and CA bundle as nonempty regular files, rejecting
 additional files, links, whiteouts and duplicate entries. The restricted
 container smoke test and Trivy gate are unchanged.
+
+### Release SBOM and documentation-only CI filtering
+
+Main CI run 50375970848, attempt 2, passed all checks at
+7093c62f4256de040e76536b4aa7953c796d4dd0 after a transient GitHub
+connection error during Trivy installation. No source changes were needed.
+
+Changes limited to Markdown files skip automatic branch and PR test
+workflows. All other changes still trigger tests. Manual dispatch and
+the mandatory reusable test workflow for release tags are unchanged.
+If branch protection later requires the test status check, revisit this
+filter: GitHub leaves path-filtered workflow checks pending.
+
+For each release, generate CycloneDX JSON with the installed Trivy from
+the same local image that passed the mandatory HIGH/CRITICAL scan, before
+pushing it. Publish sbom.cdx.json, image-digest.txt and SHA256SUMS as GitHub
+Release assets only after the registry digest is established. The publish
+job needs contents: write for this purpose; tests retain contents: read.
+The SBOM is a component inventory, not a replacement for vulnerability
+scanning. The digest file identifies the released image; checksums verify
+the two files, not publisher authenticity. If asset publication fails after
+the image was pushed, do not overwrite or reuse the image tag; verify the
+existing digest and recover assets separately or issue a new version.
