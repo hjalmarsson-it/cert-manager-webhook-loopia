@@ -7,19 +7,17 @@
 # This group name should be **unique**, hence using your own company's domain
 # here is recommended.
 groupName: acme.webhook.loopia.com
+allowedZone: ""
+credentialsSecretName: loopia-credentials
 
 certManager:
   namespace: cert-manager
   serviceAccountName: cert-manager
 
 image:
-  # Images are published to the GitHub Container Registry by the release workflow,
-  # the package has to be public for the cluster to be able to pull it.
-  repository: ghcr.io/tekn0ir/cert-manager-webhook-loopia
-  # The release workflow pushes both 'latest' and the tag of the last release, so a
-  # fixed tag can be used instead, remember to change the pull policy along with it.
-  tag: latest
-  pullPolicy: Always
+  repository: ghcr.io/hjalmarsson-it/cert-manager-webhook-loopia
+  digest: ""
+  pullPolicy: IfNotPresent
 
 nameOverride: ""
 fullnameOverride: ""

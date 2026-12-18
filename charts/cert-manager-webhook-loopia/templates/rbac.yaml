@@ -66,7 +66,7 @@ rules:
   - apiGroups:
       - {{ .Values.groupName }}
     resources:
-      - '*'
+      - loopia
     verbs:
       - 'create'
 ---
@@ -87,4 +87,29 @@ subjects:
   - apiGroup: ""
     kind: ServiceAccount
     name: {{ .Values.certManager.serviceAccountName }}
-    namespace: {{ .Values.certManager.namespace }}
+    namespace: {{ .Values.certManager.namespace }}---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "cert-manager-webhook-loopia.fullname" . }}:credentials-reader
+  namespace: {{ .Values.certManager.namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - {{ required "credentialsSecretName is required" .Values.credentialsSecretName | quote }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "cert-manager-webhook-loopia.fullname" . }}:credentials-reader
+  namespace: {{ .Values.certManager.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "cert-manager-webhook-loopia.fullname" . }}:credentials-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "cert-manager-webhook-loopia.fullname" . }}
+    namespace: {{ .Release.Namespace }}

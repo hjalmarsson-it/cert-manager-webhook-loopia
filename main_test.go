@@ -53,7 +53,7 @@ func TestRunsSuite(t *testing.T) {
 		}
 	}
 
-	solver := &loopiaDNSProviderSolver{}
+	solver := &loopiaDNSProviderSolver{allowedZone: zone}
 	fixture := acmetest.NewFixture(solver,
 		acmetest.SetStrict(strictmode),
 		acmetest.SetResolvedZone(zone),

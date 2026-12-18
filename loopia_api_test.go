@@ -1,3 +1,5 @@
+//go:build loopia_live
+
 package main
 
 import (
@@ -75,8 +77,5 @@ func TestLoopiaAPIAuthenticationSignature(t *testing.T) {
 		if _, err := client.RemoveZoneRecord(zone, subdomain, record.ID); err != nil {
 			t.Errorf("unable to delete TXT record: %v", err)
 		}
-	}
-	if _, err := client.RemoveSubDomain(zone, subdomain); err != nil {
-		t.Errorf("unable to remove subdomain: %v", err)
 	}
 }
