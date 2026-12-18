@@ -1,22 +1,11 @@
 name: test
-### Workflow for building, vetting and testing cert-manager-webhook-loopia ###
-### The conformance suite and the live Loopia API test need real credentials and are run locally, see the readme ###
-
-# Run on push/pull request of Go-files in branch main or manually.
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "**.go"
-      - "**.mod"
-      - "**.sum"
   pull_request:
     branches: [main]
-    paths:
-      - "**.go"
-      - "**.mod"
-      - "**.sum"
 
 permissions:
   contents: read
@@ -24,52 +13,83 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      # Echo...
-      - run: echo "🎉 The job was automatically triggered by a ${{ github.event_name }} event."
-      - run: echo "🐧 This job is now running on a ${{ runner.os }} server hosted by GitHub!"
-      - run: echo "🔎 The name of your branch is ${{ github.ref }} and your repository is ${{ github.repository }}."
-
-      # Check out code.
-      - name: Check out code
-        uses: actions/checkout@v4
-
-      # Download the Go toolchain version declared in go.mod.
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
           cache: true
-
-      # Get Go dependencies.
-      - name: Get dependencies
-        run: go mod download
-
-      # Fail if any Go file is not gofmt formatted.
+          cache-dependency-path: go.sum
+      - name: Download and verify Go dependencies
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go version
+          go mod download
+          go mod verify
       - name: Check formatting
         run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::The following files are not gofmt formatted:"
-            echo "$unformatted"
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Static analysis and opt-in test type checks
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          go vet -mod=readonly ./...
+          go vet -mod=readonly -tags conformance ./...
+          go vet -mod=readonly -tags loopia_live ./...
+      - name: Offline regression tests with race detection
+        env:
+          GOTOOLCHAIN: local
+        run: go test -mod=readonly -race -v ./...
+      - name: Build webhook
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/webhook .
+          git diff --exit-code -- go.mod go.sum
+      - name: Go vulnerability check
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194
+          govulncheck -version
+          govulncheck ./...
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Lint and render chart
+        run: |
+          set -euo pipefail
+          chart=charts/cert-manager-webhook-loopia
+          digest=sha256:$(printf '%064d' 0)
+          helm lint "$chart" --set-string allowedZone=example.com --set-string image.digest="$digest"
+          helm template loopia "$chart" --namespace cert-manager --set-string allowedZone=example.com --set-string image.digest="$digest" > /tmp/loopia.yaml
+          if helm template loopia "$chart" --set-string allowedZone=example.com --set-string image.digest=latest >/dev/null 2>&1; then
+            echo "Invalid image digest was accepted"
             exit 1
           fi
-
-      # Static analysis.
-      - name: Vet
-        run: go vet ./...
-
-      # Type-check the conformance test, which is behind the "conformance" build tag,
-      # without running it: it needs a booted control plane and a real Loopia zone.
-      - name: Vet conformance test
-        run: go vet -tags conformance ./...
-
-      # Build the webhook.
-      - name: Build
-        run: go build ./...
-
-      # Run the tests. The conformance suite and the live Loopia API test skip
-      # themselves unless their credentials and zone are configured, so this
-      # step needs no secrets and stays green on forks and pull requests.
-      - name: Run tests
-        run: go test -v ./...
+      - name: Build linux/amd64 image
+        run: |
+          docker build --platform linux/amd64 --tag loopia-webhook:ci .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' loopia-webhook:ci)" = linux/amd64
+          image_archive=$(mktemp)
+          trap 'rm -f "$image_archive"' EXIT
+          docker image save --output "$image_archive" loopia-webhook:ci
+          python3 .github/scripts/check-runtime-image.py "$image_archive"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -e GROUP_NAME=acme.example.com -e LOOPIA_ALLOWED_ZONE=example.com loopia-webhook:ci --help
+      - name: Scan image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: loopia-webhook:ci
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: 'false'
+          exit-code: '1'
+          timeout: 10m
+          cache: false

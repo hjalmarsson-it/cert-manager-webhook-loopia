@@ -1,33 +1,30 @@
-IMAGE_NAME := "ghcr.io/tekn0ir/cert-manager-webhook-loopia"
-IMAGE_TAG := "latest"
-
-CHART_NAME := "cert-manager-webhook-loopia"
-CHART_DIR := "charts/$(CHART_NAME)"
-
+IMAGE_NAME ?= ghcr.io/hjalmarsson-it/cert-manager-webhook-loopia
+IMAGE_TAG ?= local
+CHART_DIR := charts/cert-manager-webhook-loopia
 OUT ?= .
+.PHONY: check test build clean clean-test rendered-manifest.yaml
 
-# Run the conformance suite, it needs the envtest binaries and a zone you control at Loopia, see the readme.
-test:
-	eval "$$(sh ./testdata/scripts/fetch-test-binaries.sh --env)" && go test -tags conformance -v .
-
-# Run everything that needs no credentials, the same checks CI runs.
 check:
 	go vet ./...
 	go vet -tags conformance ./...
-	go test -v ./...
+	go vet -tags loopia_live ./...
+	go test -race -v ./...
+
+# Explicit opt-in; contacts real DNS. Use a disposable zone only.
+test:
+	eval "$$(sh ./testdata/scripts/fetch-test-binaries.sh --env)" && go test -tags conformance -v .
 
 build:
-	docker build -t "$(IMAGE_NAME):$(IMAGE_TAG)" .
+	docker build --platform linux/amd64 -t "$(IMAGE_NAME):$(IMAGE_TAG)" .
 
 clean: clean-test
 
 clean-test:
-	# setup-envtest extracts the binaries read-only, the download directory has to be made writable to remove it.
 	chmod -R u+w testdata/bin 2>/dev/null || true
 	rm -rf testdata/bin
 
-.PHONY: rendered-manifest.yaml
 rendered-manifest.yaml:
-	helm template $(CHART_NAME) $(CHART_DIR) \
-	    --set image.repository=$(IMAGE_NAME) \
-	    --set image.tag=$(IMAGE_TAG) > "$(OUT)/rendered-manifest.yaml"
+	helm template loopia $(CHART_DIR) --namespace cert-manager \
+	    --set-string image.repository=$(IMAGE_NAME) \
+	    --set-string image.digest=$(IMAGE_DIGEST) \
+	    --set-string allowedZone=$(ALLOWED_ZONE) > "$(OUT)/rendered-manifest.yaml"

@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
+	"sync"
 
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	loopia "github.com/jonlil/loopia-go"
+	"github.com/kolo/xmlrpc"
 	extapi "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -34,15 +35,20 @@ func main() {
 
 	// This will register our loopia DNS provider with the webhook serving  library, making it available as an API under the provided GroupName.
 	// You can register multiple DNS provider implementations with a single webhook, where the Name() method will be used to disambiguate between the different implementations.
-	cmd.RunWebhookServer(GroupName,
-		&loopiaDNSProviderSolver{},
-	)
+	allowedZone := os.Getenv("LOOPIA_ALLOWED_ZONE")
+	if allowedZone == "" {
+		panic("LOOPIA_ALLOWED_ZONE must be specified")
+	}
+	cmd.RunWebhookServer(GroupName, &loopiaDNSProviderSolver{allowedZone: allowedZone})
 }
 
 // loopiaDNSProviderSolver implements the provider-specific logic needed to 'present' an ACME challenge TXT record for your own DNS provider.
 // To do so, it must implement the `github.com/cert-manager/cert-manager/pkg/acme/webhook.Solver` interface.
 type loopiaDNSProviderSolver struct {
-	client *kubernetes.Clientset
+	client      kubernetes.Interface
+	allowedZone string
+	dnsMu       sync.Mutex
+	openRPC     func(*credential) (closableRPC, error)
 }
 
 // Fails to compile if the solver no longer satisfies the cert-manager webhook contract, which is the most common breakage when bumping cert-manager.
@@ -72,150 +78,69 @@ func (c *loopiaDNSProviderSolver) Name() string {
 	return "loopia"
 }
 
-// Present is responsible for actually presenting the DNS record with the DNS provider.
-// This method should tolerate being called multiple times with the same value.
-// cert-manager itself will later perform a self check to ensure that the solver has correctly configured the DNS provider.
+// Present adds only the requested DNS-01 TXT record.
 func (c *loopiaDNSProviderSolver) Present(ch *v1alpha1.ChallengeRequest) error {
-	klog.V(2).Infof("Call function Present: namespace=%s, zone=%s, fqdn=%s", ch.ResourceNamespace, ch.ResolvedZone, ch.ResolvedFQDN)
-
-	// Split and format domain and sub domain values.
-	subdomain, domain := c.getDomainAndSubdomain(ch)
-	klog.V(2).Infof("Extracted  subdomain=%s and domain=%s", subdomain, domain)
-
-	// Load config.
-	cfg, err := loadConfig(ch.Config)
-	if err != nil {
-		return fmt.Errorf("unable to load the solver config while presenting the TXT record in %q (zone %q, ACME challenge for %q): %v", subdomain, domain, ch.DNSName, err)
-	}
-	klog.V(2).Infof("Decoded configuration %v", cfg)
-
-	// Get credentials for connecting to Loopia.
-	creds, err := c.getCredentials(&cfg, ch.ResourceNamespace)
-	if err != nil {
-		return fmt.Errorf("unable to read the Loopia API credentials while presenting the TXT record in %q (zone %q, ACME challenge for %q): %v", subdomain, domain, ch.DNSName, err)
-	}
-
-	// Initialize new Loopia client.
-	loopiaClient, err := loopia.New(creds.Username, creds.Password)
-	if err != nil {
-		return fmt.Errorf("unable to initialize the Loopia API client while presenting the TXT record in %q (zone %q, ACME challenge for %q): %v", subdomain, domain, ch.DNSName, err)
-	}
-
-	// Get loopia records for subdomain.
-	// Loopia answers with an empty record list for a sub domain that does not
-	// exist yet, so an error here means the API call itself failed. It is kept
-	// around rather than returned immediately, so that it can be reported
-	// together with a failure of the create call below instead of being
-	// silently interpreted as 'the record is missing'.
-	zoneRecords, lookupErr := loopiaClient.GetZoneRecords(domain, subdomain)
-	if lookupErr != nil {
-		klog.V(2).Infof("Unable to list the records of subdomain %s, assuming the record needs to be created: %v", subdomain, lookupErr)
-	} else {
-		klog.V(2).Infof("Subdomain %s is already present, checking if txt-record is present.", subdomain)
-
-		// Exit if record is already present by type and value.
-		for _, zoneRecord := range zoneRecords {
-			if zoneRecord.Type == "TXT" && zoneRecord.Value == ch.Key {
-				klog.V(2).Infof("Both TXT-record and value is present already, leaving")
-				return nil
-			}
-		}
-	}
-
-	// Record isn't present, instantiate it.
-	record := loopia.Record{
-		TTL:      LoopiaMinTtl,
-		Type:     "TXT",
-		Value:    ch.Key,
-		Priority: 0,
-	}
-
-	// Record isn't present, create it, subdomain is created automatically.
-	if err := loopiaClient.AddZoneRecord(domain, subdomain, &record); err != nil {
-		return loopiaError("addZoneRecord", subdomain, domain, ch.DNSName, err, lookupErr)
-	}
-
-	// Verify the record has been created by checking it's id.
-	if record.ID == 0 {
-		return loopiaError("addZoneRecord", subdomain, domain, ch.DNSName, errors.New("the API reported success but the created TXT record was not returned by the subsequent getZoneRecords call"), lookupErr)
-	}
-	klog.V(2).Infof("Successfully created txt-record in %s subdomain", subdomain)
-
-	return nil
+	return c.runDNS(ch, presentTXT)
 }
 
-// CleanUp should delete the relevant TXT record from the DNS provider console.
-// If multiple TXT records exist with the same record name (e.g.
-// _acme-challenge.example.com) then **only** the record with the same `key`
-// value provided on the ChallengeRequest should be cleaned up.
-// This is in order to facilitate multiple DNS validations for the same domain
-// concurrently.
+// CleanUp removes only TXT records matching the challenge key.
 func (c *loopiaDNSProviderSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
-	klog.V(2).Infof("Call function CleanUp: namespace=%s, zone=%s, fqdn=%s", ch.ResourceNamespace, ch.ResolvedZone, ch.ResolvedFQDN)
-
-	// Split and format domain and sub domain values.
-	subdomain, domain := c.getDomainAndSubdomain(ch)
-	klog.V(2).Infof("Cleanup for subdomain=%s, domain=%s", subdomain, domain)
-
-	// Load config.
-	cfg, err := loadConfig(ch.Config)
-	if err != nil {
-		return fmt.Errorf("unable to load the solver config while cleaning up the TXT record in %q (zone %q, ACME challenge for %q): %v", subdomain, domain, ch.DNSName, err)
-	}
-
-	// Get credentials for connecting to Loopia.
-	creds, err := c.getCredentials(&cfg, ch.ResourceNamespace)
-	if err != nil {
-		return fmt.Errorf("unable to read the Loopia API credentials while cleaning up the TXT record in %q (zone %q, ACME challenge for %q): %v", subdomain, domain, ch.DNSName, err)
-	}
-
-	// Initialize Loopia client.
-	loopiaClient, err := loopia.New(creds.Username, creds.Password)
-	if err != nil {
-		return fmt.Errorf("unable to initialize the Loopia API client while cleaning up the TXT record in %q (zone %q, ACME challenge for %q): %v", subdomain, domain, ch.DNSName, err)
-	}
-
-	// Get loopia records for subdomain.
-	zoneRecords, err := loopiaClient.GetZoneRecords(domain, subdomain)
-	if err != nil {
-		return loopiaError("getZoneRecords", subdomain, domain, ch.DNSName, err)
-	}
-
-	// Loop records to get the one to delete, if found delete it...
-	for _, zoneRecord := range zoneRecords {
-		if zoneRecord.Type == "TXT" && zoneRecord.Value == ch.Key {
-			if _, err := loopiaClient.RemoveZoneRecord(domain, subdomain, zoneRecord.ID); err != nil {
-				return loopiaError(fmt.Sprintf("removeZoneRecord for record %d", zoneRecord.ID), subdomain, domain, ch.DNSName, err)
-			}
-		}
-	}
-
-	// Clean up subdomain.
-	if len(zoneRecords) <= 1 {
-		if _, err := loopiaClient.RemoveSubDomain(domain, subdomain); err != nil {
-			return loopiaError("removeSubdomain", subdomain, domain, ch.DNSName, err)
-		}
-	}
-
-	return nil
+	return c.runDNS(ch, cleanupTXT)
 }
 
-// loopiaError builds an error describing a failed Loopia API call in enough
-// detail to be understood on its own.
-//
-// cert-manager copies the error returned by Present/CleanUp verbatim into
-// `Challenge.Status.Reason`, which is surfaced through the `PresentError`
-// event, `Order.Status.Reason` and the `Certificate` status conditions. The
-// message therefore has to name the API call and the DNS record it was made
-// for without requiring access to the webhook logs.
-func loopiaError(operation, subdomain, domain, dnsName string, err error, related ...error) error {
-	message := fmt.Sprintf("Loopia API call %s for the TXT record in %q (zone %q, ACME challenge for %q) failed: %v", operation, subdomain, domain, dnsName, err)
-	for _, relatedErr := range related {
-		if relatedErr != nil {
-			message = fmt.Sprintf("%s, preceded by a failed getZoneRecords call: %v", message, relatedErr)
-		}
+type closableRPC interface {
+	rpcCaller
+	Close() error
+}
+
+type authenticatedRPC struct {
+	client *xmlrpc.Client
+	creds  *credential
+}
+
+func (a authenticatedRPC) Call(method string, args []interface{}, reply interface{}) error {
+	return a.client.Call(method, append([]interface{}{a.creds.Username, a.creds.Password}, args...), reply)
+}
+
+func (a authenticatedRPC) Close() error { return a.client.Close() }
+
+func openLoopiaRPC(creds *credential) (closableRPC, error) {
+	client, err := xmlrpc.NewClient(loopia.APIURL, newLoopiaTransport())
+	if err != nil {
+		return nil, errors.New("unable to initialize Loopia API client")
 	}
-	return errors.New(message)
+	return authenticatedRPC{client: client, creds: creds}, nil
+}
+
+func (c *loopiaDNSProviderSolver) runDNS(ch *v1alpha1.ChallengeRequest, operation func(rpcCaller, string, string, string) error) error {
+	if ch == nil {
+		return errors.New("missing challenge request")
+	}
+	subdomain, domain, err := challengeTarget(ch.ResolvedZone, ch.ResolvedFQDN, ch.Key, c.allowedZone)
+	if err != nil {
+		return err
+	}
+	cfg, err := loadConfig(ch.Config)
+	if err != nil {
+		return errors.New("invalid solver configuration")
+	}
+	creds, err := c.getCredentials(&cfg, ch.ResourceNamespace)
+	if err != nil {
+		return err
+	}
+	// Serialize read/modify operations within the single solver instance.
+	c.dnsMu.Lock()
+	defer c.dnsMu.Unlock()
+	open := c.openRPC
+	if open == nil {
+		open = openLoopiaRPC
+	}
+	client, err := open(creds)
+	if err != nil {
+		return errors.New("unable to initialize Loopia API client")
+	}
+	defer client.Close()
+	return operation(client, domain, subdomain, ch.Key)
 }
 
 // Initialize will be called when the webhook first starts.
@@ -248,44 +173,22 @@ func loadConfig(cfgJSON *extapi.JSON) (loopiaDNSProviderConfig, error) {
 	return cfg, nil
 }
 
-// Split and format domain and sub domain values.
-func (c *loopiaDNSProviderSolver) getDomainAndSubdomain(ch *v1alpha1.ChallengeRequest) (string, string) {
-	// ch.ResolvedZone form: example.com.
-	// ch.ResolvedFQDN form:  _acme-challenge.example.com.
-	// Both ch.ResolvedZone and ch.ResolvedFQDN end with a dot: '.'
-	subDomain := strings.TrimSuffix(ch.ResolvedFQDN, ch.ResolvedZone)
-	subDomain = strings.TrimSuffix(subDomain, ".")
-	domain := strings.TrimSuffix(ch.ResolvedZone, ".")
-	return subDomain, domain
-}
-
-// Get Loopia API credentials from Kubernetes secret.
+// Read Secret references without including credential values or remote errors in status.
 func (c *loopiaDNSProviderSolver) getCredentials(cfg *loopiaDNSProviderConfig, namespace string) (*credential, error) {
-	creds := credential{}
-
-	// Get Username.
-	klog.V(2).Infof("Trying to load secret `%s` with key `%s`", cfg.UsernameSecretKeyRef.Name, cfg.UsernameSecretKeyRef.Key)
+	if cfg == nil || c.client == nil || namespace == "" || cfg.UsernameSecretKeyRef.Name == "" || cfg.UsernameSecretKeyRef.Key == "" || cfg.PasswordSecretKeyRef.Name == "" || cfg.PasswordSecretKeyRef.Key == "" {
+		return nil, errors.New("missing Loopia credential reference")
+	}
 	usernameSecret, err := c.client.CoreV1().Secrets(namespace).Get(context.Background(), cfg.UsernameSecretKeyRef.Name, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("failed to load secret %q: %v", namespace+"/"+cfg.UsernameSecretKeyRef.Name, err)
+		return nil, errors.New("unable to read Loopia username Secret")
 	}
-	if username, ok := usernameSecret.Data[cfg.UsernameSecretKeyRef.Key]; ok {
-		creds.Username = string(username)
-	} else {
-		return nil, fmt.Errorf("no key %q in secret %q", cfg.UsernameSecretKeyRef.Key, namespace+"/"+cfg.UsernameSecretKeyRef.Name)
-	}
-
-	// Get Password.
-	klog.V(2).Infof("Trying to load secret `%s` with key `%s`", cfg.PasswordSecretKeyRef.Name, cfg.PasswordSecretKeyRef.Key)
 	passwordSecret, err := c.client.CoreV1().Secrets(namespace).Get(context.Background(), cfg.PasswordSecretKeyRef.Name, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("failed to load secret %q: %v", namespace+"/"+cfg.PasswordSecretKeyRef.Name, err)
+		return nil, errors.New("unable to read Loopia password Secret")
 	}
-	if password, ok := passwordSecret.Data[cfg.PasswordSecretKeyRef.Key]; ok {
-		creds.Password = string(password)
-	} else {
-		return nil, fmt.Errorf("no key %q in secret %q", cfg.PasswordSecretKeyRef.Key, namespace+"/"+cfg.PasswordSecretKeyRef.Name)
+	creds := credential{Username: string(usernameSecret.Data[cfg.UsernameSecretKeyRef.Key]), Password: string(passwordSecret.Data[cfg.PasswordSecretKeyRef.Key])}
+	if creds.Username == "" || creds.Password == "" {
+		return nil, errors.New("missing or empty Loopia credential key")
 	}
-
 	return &creds, nil
 }
