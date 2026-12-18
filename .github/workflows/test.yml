@@ -77,9 +77,10 @@ jobs:
         run: |
           docker build --platform linux/amd64 --tag loopia-webhook:ci .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' loopia-webhook:ci)" = linux/amd64
-          cid=$(docker create loopia-webhook:ci)
-          trap 'docker rm "$cid" >/dev/null' EXIT
-          docker export "$cid" | tar -tf - | python3 -c 'import sys; files = {p.strip().lstrip("./") for p in sys.stdin if not p.rstrip().endswith("/")}; expected = {"etc/ssl/certs/ca-certificates.crt", "usr/local/bin/webhook"}; allowed = {"etc/hostname", "etc/hosts", "etc/resolv.conf", ".dockerenv", "dockerenv"}; assert expected <= files and files <= expected | allowed, files'
+          image_archive=$(mktemp)
+          trap 'rm -f "$image_archive"' EXIT
+          docker image save --output "$image_archive" loopia-webhook:ci
+          python3 .github/scripts/check-runtime-image.py "$image_archive"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -e GROUP_NAME=acme.example.com -e LOOPIA_ALLOWED_ZONE=example.com loopia-webhook:ci --help
       - name: Scan image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

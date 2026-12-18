@@ -100,3 +100,10 @@ verification gates; --help is not a full runtime test.
 
 Upgrade checkout to v7.0.1, setup-go to v7.1.0 and setup-helm to v5.1.0
 using exact upstream commit pins; their action metadata declares Node.js 24.
+
+CI run 50371307301 exposed a false positive in the container export
+inventory check: Docker inserted runtime files including etc/mtab and
+dev/console. Validate the actual saved image layers instead, requiring
+exactly the executable and CA bundle as nonempty regular files, rejecting
+additional files, links, whiteouts and duplicate entries. The restricted
+container smoke test and Trivy gate are unchanged.
